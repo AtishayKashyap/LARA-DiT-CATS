@@ -114,8 +114,29 @@ def final_bars(b):
         ax.set_yticks(list(y),[NAME[r] for r in have] if ax is axs[0] else [""]*len(have))
     fig.tight_layout(); fig.savefig(OUT/"fig_final.png",dpi=200,bbox_inches="tight",facecolor="white"); plt.close(fig); return True
 
+GRID_ROWS=["r1_baseline","r2_repa","r3_haste","r4_irepa","r5_lara","r6_lara_cats","r9_lara_cats_irepa"]   # order of scripts' sample_grid.png
+GRID_COLS=["tiger shark","kite","common iguana","night snake","black widow","bee eater","nematode","spoonbill"]   # classes 3,15,...,87
+def samples(_b=None,tile=192):
+    """Labels the 7x8 tile grid stitched on the server from each final evaluation's first 100 images (seed-42 run,
+    sampling seed 0, so every row shares the same noise)."""
+    import numpy as np
+    from PIL import Image
+    p=HERE/"results"/"sample_grid.png"
+    if not p.exists(): return False
+    g=np.asarray(Image.open(p).convert("RGB"))
+    fig,axs=plt.subplots(len(GRID_ROWS),len(GRID_COLS),figsize=(8.2,7.6))
+    for i,r in enumerate(GRID_ROWS):
+        for j,c in enumerate(GRID_COLS):
+            a=axs[i,j]; a.imshow(g[i*tile:(i+1)*tile,j*tile:(j+1)*tile]); a.set_xticks([]); a.set_yticks([]); a.grid(False)
+            for s in a.spines.values(): s.set_visible(False)
+            if i==0: a.set_title(c,fontsize=7.5,color=INK)
+            if j==0: a.set_ylabel(NAME[r].replace(" + iREPA proj.","\n+ iREPA proj.").replace(" (ours)","\n(ours)"),fontsize=6.8,color=INK,rotation=0,ha="right",va="center")
+    fig.subplots_adjust(wspace=.03,hspace=.03)
+    fig.savefig(OUT/"fig_samples.png",dpi=200,bbox_inches="tight",facecolor="white"); plt.close(fig); return True
+
 if __name__=="__main__":
     method_figure(); made=["fig_method"]
+    if samples(): made.append("fig_samples")
     p=Path(sys.argv[1]) if len(sys.argv)>1 else HERE/"results"/"paper_bundle.json"
     if p.exists():
         b=json.loads(p.read_text())
