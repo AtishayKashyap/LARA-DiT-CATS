@@ -5,7 +5,9 @@ Any other design: --mode custom --teachers early,mid,deep ('-' = unaligned tier)
   LARA (patch)  : --mode custom --align patch --teachers dinov2,clip,mae --gammas 2,1.5,1
   reversed      : --mode custom --align patch --teachers mae,clip,dinov2 --gammas 2,1.5,1
   HASTE-style   : REPA-faithful + --stop-step N          iREPA-style: REPA-faithful + --projector conv --target-gamma 0.7
-  LARA + CATS   : LARA (patch) + --cats   (this work)"""
+  LARA + CATS   : LARA (patch) + --cats
+  CATS-S        : --mode custom --align patch --teachers dinov2,-,- --gammas 2,0,0 --projector conv --target-gamma 0.7 --cats
+  CATS-P        : CATS-S + --conflict-project   (final method)"""
 from __future__ import annotations
 import argparse,random,numpy as np,torch,sys
 from pathlib import Path
@@ -16,14 +18,15 @@ from src.models.dit import build_dit
 from src.models.vae_wrapper import VAEWrapper
 from src.models.teachers import TierProjectionHeads
 from src.training.diffusion import GaussianDiffusion
-from src.training.losses import LossComputer,CATS
+from src.training.losses import LossComputer,CATS,ConflictProjector
 from src.training.trainer import Trainer
 
 def build_config(a):
     tiers=custom_tiers(a.teachers.split(','),[float(g) for g in a.gammas.split(',')],a.lambda0) if a.mode=='custom' else []
     c=Config(mode=a.mode,tiers=tiers,align=a.align,run_name=a.run_name,projector=a.projector,target_gamma=a.target_gamma,stop_step=a.stop_step)
+    if a.num_classes!=c.model.num_classes: c.model.num_classes=a.num_classes; c.validate()
     c.data.data_root=a.data_root; c.data.cache_dir=a.cache_dir; c.data.num_workers=a.workers; c.data.use_latents=a.use_latents
-    c.train.output_dir=a.output_dir; c.train.ckpt_every=a.ckpt_every; c.train.total_steps=a.steps; c.train.seed=a.seed; c.train.diag_every=a.diag_every; c.train.cats=a.cats
+    c.train.output_dir=a.output_dir; c.train.ckpt_every=a.ckpt_every; c.train.total_steps=a.steps; c.train.seed=a.seed; c.train.diag_every=a.diag_every; c.train.cats=a.cats; c.train.cats_margin=a.cats_margin; c.train.conflict_project=a.conflict_project
     return c
 
 def parse(argv=None):
@@ -36,14 +39,16 @@ def parse(argv=None):
     ap.add_argument('--diag-every',type=int,default=0,help='log per-tier gradient norms/cosines every N steps (0=off)')
     ap.add_argument('--projector',default='mlp',choices=['mlp','conv']); ap.add_argument('--target-gamma',type=float,default=0.0,help='iREPA spatial norm of teacher tokens (0=off)')
     ap.add_argument('--stop-step',type=int,default=0,help='switch all alignment off from this step (HASTE-style; 0=never)')
-    ap.add_argument('--cats',action='store_true',help='Conflict-Aware Tier Scheduling (this work)')
+    ap.add_argument('--cats',action='store_true',help='Conflict-Aware Tier Scheduling (this work)'); ap.add_argument('--cats-margin',type=float,default=0.1,help='CATS margin m: gate=clip(1+EMA(c)/m,0,1)')
+    ap.add_argument('--conflict-project',action='store_true',help='CATS-P: project out alignment-gradient components that oppose denoising at h_k (this work)')
+    ap.add_argument('--num-classes',type=int,default=100,help='class folders in the dataset; 1 = unconditional (FFHQ)')
     ap.add_argument('--resume',default=None); ap.add_argument('--workers',type=int,default=4); ap.add_argument('--ckpt-every',type=int,default=50000)
     return ap.parse_args(argv)
 
 def main():
     a=parse(); c=build_config(a)
     random.seed(a.seed); np.random.seed(a.seed); torch.manual_seed(a.seed); torch.cuda.manual_seed_all(a.seed); torch.backends.cuda.matmul.allow_tf32=True; torch.backends.cudnn.allow_tf32=True
-    loader=build_dataloader(c,'train'); dev=torch.device('cuda'); model=build_dit(c.model).to(dev); vae=VAEWrapper(c.model.vae_model_id,dev,torch.bfloat16); diffusion=GaussianDiffusion(c.diffusion.num_timesteps,c.diffusion.cosine_s); t=c.train; loss=LossComputer(c.tiers,t.total_steps,CATS([x.name for x in c.tiers],t.cats_beta,t.cats_margin,t.cats_patience) if t.cats and c.uses_alignment else None); heads=TierProjectionHeads(c.tiers).to(dev) if c.uses_alignment else None
+    loader=build_dataloader(c,'train'); dev=torch.device('cuda'); model=build_dit(c.model).to(dev); vae=VAEWrapper(c.model.vae_model_id,dev,torch.bfloat16); diffusion=GaussianDiffusion(c.diffusion.num_timesteps,c.diffusion.cosine_s); t=c.train; loss=LossComputer(c.tiers,t.total_steps,CATS([x.name for x in c.tiers],t.cats_beta,t.cats_margin,t.cats_patience) if t.cats and c.uses_alignment else None,ConflictProjector() if t.conflict_project and c.uses_alignment else None); heads=TierProjectionHeads(c.tiers).to(dev) if c.uses_alignment else None
     print(c.summary()); print('GPU:',torch.cuda.get_device_name(0)); print('VRAM:',torch.cuda.get_device_properties(0).total_memory/2**30)
     Trainer(c,model,vae,diffusion,loss,heads,loader).train(a.resume)
 if __name__=='__main__': main()

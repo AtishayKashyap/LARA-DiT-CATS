@@ -56,6 +56,7 @@ class TrainConfig:
     # alignment gradient and the denoising gradient at that tier's representation gates its weight; a tier whose EMA stays
     # below -cats_margin for cats_patience consecutive updates is switched off for the rest of training.
     cats:bool=False; cats_every:int=10; cats_beta:float=0.9; cats_margin:float=0.1; cats_patience:int=50
+    conflict_project:bool=False   # CATS-P: remove the part of each alignment gradient that opposes denoising, at h_k (this work)
 
 @dataclass
 class EvalConfig:
@@ -84,7 +85,7 @@ class Config:
         if m.input_size % m.patch_size: raise ValueError("latent input must be divisible by patch size")
         if m.hidden_size % m.num_heads: raise ValueError("hidden size must divide heads")
         if m.depth != 12 or m.hidden_size != 768 or m.num_heads != 12 or m.patch_size != 4 or m.in_channels != 4: raise ValueError("This experiment fixes DiT-B/4")
-        if m.num_classes != 100: raise ValueError("ImageNet-100 requires 100 classes")
+        if m.num_classes < 1: raise ValueError("num_classes must be >= 1 (1 = unconditional, e.g. FFHQ)")
         if self.train.batch_size != 128 or self.train.lr != 1e-4: raise ValueError("batch 128 / lr 1e-4 are fixed so all runs stay matched")
         if m.learn_sigma: raise ValueError("This implementation uses the report's noise-MSE objective; learned sigma is disabled")
         for t in self.tiers:
@@ -100,5 +101,5 @@ class Config:
     def save(self,path): Path(path).write_text(json.dumps(asdict(self),indent=2))
     def summary(self):
         extra="".join([f", projector={self.projector}" if self.align=="patch" else "", f", target_gamma={self.target_gamma}" if self.target_gamma else "",
-                       f", stop_step={self.stop_step}" if self.stop_step else "", ", CATS" if self.train.cats else ""])
+                       f", stop_step={self.stop_step}" if self.stop_step else "", ", CATS" if self.train.cats else "", ", conflict-projection" if self.train.conflict_project else "", f", classes={self.model.num_classes}" if self.model.num_classes!=100 else ""])
         return f"{self.run_name} ({self.mode}, align={self.align}{extra}): DiT-B/4 129.686M | batch={self.train.batch_size} steps={self.train.total_steps} lr={self.train.lr} seed={self.train.seed} | tiers="+", ".join(f"{t.name}:{t.teacher}(γ={t.gamma},λ0={t.lambda_0})" for t in self.tiers)

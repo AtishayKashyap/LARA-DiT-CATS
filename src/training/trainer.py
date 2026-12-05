@@ -80,8 +80,11 @@ class Trainer:
                 logs.update(gradient_diagnostics(self.loss.terms,[p for p in self.model.parameters() if p.requires_grad]))
             if self.loss.cats and self.step%self.cfg.train.cats_every==0 and self.loss.raw:
                 logs.update({k:v for k,v in self.loss.cats.update(self.step,self.loss.terms['diffusion'],self.loss.raw,self.loss.hid).items()})
+            proj=self.loss.project
+            if proj: proj.armed=True; proj.frac={}
             if self.fp16: self.scaler.scale(total).backward(); self.scaler.unscale_(self.opt); params=list(self.model.parameters())+(list(self.heads.parameters()) if self.heads else []); torch.nn.utils.clip_grad_norm_(params,self.cfg.train.grad_clip); self.scaler.step(self.opt); self.scaler.update()
             else: total.backward(); params=list(self.model.parameters())+(list(self.heads.parameters()) if self.heads else []); torch.nn.utils.clip_grad_norm_(params,self.cfg.train.grad_clip); self.opt.step()
+            if proj: proj.armed=False; proj.stash.clear(); logs.update({f'proj/conflict_frac_{n}':v for n,v in proj.frac.items()})
             if self.ema: self.ema.update(self.model,self.step)
             self.step+=1
             for k,v in logs.items():

@@ -31,7 +31,7 @@ def precompute_memmap(a,ds,dl,dev):
     else:
         teacher=TEACHER_CLASSES[a.teacher](dev).eval(); shape=(len(ds),64,768); name='tokens'; fn=lambda x: teacher.tokens(x,8)
     out=Path(a.cache)/a.teacher; out.mkdir(parents=True,exist_ok=True); path=out/f'{a.split}_{name}.npy'
-    if path.exists() and not a.overwrite: print('exists:',path); return
+    if path.exists() and path.with_suffix('.json').exists() and not a.overwrite: print('exists:',path); return   # no manifest = interrupted run: redo
     arr=np.lib.format.open_memmap(path,mode='w+',dtype=np.float16,shape=shape); paths=[]; pos=0; t0=time.time()
     for x,y,p in dl:
         with torch.no_grad(): f=fn(x.to(dev,non_blocking=True)).float()

@@ -47,15 +47,15 @@ def evaluate(ckpt_path,a,dev,refs):
     out=Path(a.out_root)/f"{run}__{cpath.stem}__seed{a.seed}_n{a.samples}_k{a.sampling_steps}"; gen=out/'generated'
     if (out/'metrics.json').exists() and not a.overwrite: print('done:',out); return json.loads((out/'metrics.json').read_text())
     gen.mkdir(parents=True,exist_ok=True)
-    model=build_dit(type('C',(),dict(input_size=32,patch_size=4,in_channels=4,hidden_size=768,depth=12,num_heads=12,mlp_ratio=4,num_classes=100,class_dropout_prob=.1,learn_sigma=False))()).to(dev)
+    model=build_dit(type('C',(),dict(input_size=32,patch_size=4,in_channels=4,hidden_size=768,depth=12,num_heads=12,mlp_ratio=4,num_classes=a.num_classes,class_dropout_prob=.1,learn_sigma=False))()).to(dev)
     key='ema' if 'ema' in ck else 'model'; model.load_state_dict(ck[key]); model.eval()
     vae=VAEWrapper(device=dev,dtype=torch.bfloat16); diff=GaussianDiffusion(steps=a.sampling_steps).to(dev)
     manifest={'seed':a.seed,'checkpoint':str(cpath.resolve()),'checkpoint_sha256':sha256(cpath),'step':int(ck.get('step',0)),'mode':ck.get('mode','unknown'),'run':run,'weights':key,
-              'cfg_scale':a.cfg_scale,'sampler':'ddpm_ancestral_cosine_respaced','sampling_steps':diff.T,'sampling_batch_size':a.batch_size,'samples':a.samples,'labels':'arange(samples)%100',
+              'cfg_scale':a.cfg_scale,'sampler':'ddpm_ancestral_cosine_respaced','sampling_steps':diff.T,'sampling_batch_size':a.batch_size,'samples':a.samples,'labels':f'arange(samples)%{a.num_classes}',
               'autocast_bf16':not a.fp32,'torch':torch.__version__,'cuda':torch.version.cuda,'device':torch.cuda.get_device_name(0)}
     (out/'manifest.json').write_text(json.dumps(manifest,indent=2))
     # all sampler randomness comes from g; the number of draws is model-independent -> matched noise across checkpoints
-    g=torch.Generator(device=dev); g.manual_seed(a.seed); labels=torch.arange(a.samples,device=dev)%100
+    g=torch.Generator(device=dev); g.manual_seed(a.seed); labels=torch.arange(a.samples,device=dev)%a.num_classes
     imgs=np.empty((a.samples,256,256,3),np.uint8); t0=time.time()
     with torch.autocast('cuda',dtype=torch.bfloat16,enabled=not a.fp32):
         for s in tqdm(range(0,a.samples,a.batch_size),desc=f'sampling {run}/{cpath.stem}'):
@@ -79,8 +79,9 @@ def main():
     ap.add_argument('--checkpoint',nargs='+',required=True); ap.add_argument('--out-root',default='/workspace/evaluation'); ap.add_argument('--ref-dir',required=True)
     ap.add_argument('--samples',type=int,default=10000); ap.add_argument('--batch-size',type=int,default=250); ap.add_argument('--cfg-scale',type=float,default=1.5)
     ap.add_argument('--sampling-steps',type=int,default=250); ap.add_argument('--seed',type=int,default=0); ap.add_argument('--fp32',action='store_true',help='disable bf16 autocast for the DiT forward')
+    ap.add_argument('--num-classes',type=int,default=100,help='1 = unconditional model (FFHQ); use with --cfg-scale 1')
     ap.add_argument('--keep-images',action='store_true'); ap.add_argument('--overwrite',action='store_true'); a=ap.parse_args()
-    if a.samples%100: raise SystemExit('--samples must be a multiple of 100 (class-balanced labels)')
+    if a.samples%a.num_classes: raise SystemExit('--samples must be a multiple of --num-classes (class-balanced labels)')
     random.seed(a.seed); np.random.seed(a.seed); torch.manual_seed(a.seed); torch.cuda.manual_seed_all(a.seed); dev=torch.device('cuda')
     refs={p.stem:np.load(p) for p in sorted(Path(a.ref_dir).glob('*.npy'))}
     if not refs: raise SystemExit(f'no reference features in {a.ref_dir}; run 09_make_fid_reference.py')

@@ -44,8 +44,40 @@ class CATS:
     def load_state_dict(self,s):
         for k,v in s.items(): getattr(self,k).update(v)
 
+class _AlignBranch(torch.autograd.Function):
+    """Identity on the alignment branch of h_k. While its ConflictProjector is armed, backward stashes the alignment
+    gradient and passes zero, so the hook on h_k sees the denoising gradient alone and can add the stash back."""
+    @staticmethod
+    def forward(ctx,h,proj,name): ctx.proj=proj; ctx.name=name; return h.clone()
+    @staticmethod
+    def backward(ctx,g):
+        if not ctx.proj.armed: return g,None,None
+        ctx.proj.stash[ctx.name]=g; return torch.zeros_like(g),None,None
+
+class ConflictProjector:
+    """Conflict projection at the tier representation (this work, CATS-P).
+
+    In the main backward pass, h_k receives g_d = dL_diff/dh_k from the blocks above it and g_a = w * dL_align,k/dh_k
+    from its projection head. For each sample whose g_a opposes g_d (<g_a, g_d> < 0) we remove the opposing component,
+        g_a <- g_a - <g_a, g_d> / ||g_d||^2 * g_d,
+    as PCGrad does between tasks, but only for the auxiliary objective and only at the representation it acts on, so
+    the denoising gradient is never altered. Implemented as a gradient hook: no extra forward or backward pass.
+    Armed only around the optimiser's backward, so CATS measurements and diagnostics see the raw gradients."""
+    def __init__(self): self.armed=False; self.stash={}; self.frac={}
+    def attach(self,name,hk):
+        if hk.requires_grad: hk.register_hook(lambda g,n=name: self._hook(n,g))
+        return _AlignBranch.apply(hk,self,name)
+    def _hook(self,n,g):
+        ga=self.stash.pop(n,None)
+        if ga is None: return None
+        gd=g.float(); ga=ga.float(); dims=tuple(range(1,gd.dim()))
+        dot=(ga*gd).sum(dims); bad=dot<0
+        coef=torch.where(bad,dot/(gd.pow(2).sum(dims)+1e-30),torch.zeros_like(dot)).view(-1,*[1]*len(dims))
+        self.frac[n]=float(bad.float().mean())
+        return (gd+ga-coef*gd).to(g.dtype)
+
 class LossComputer(nn.Module):
-    def __init__(self,tiers,total_steps,cats=None): super().__init__(); self.tiers=list(tiers); self.T=total_steps; self.cats=cats
+    def __init__(self,tiers,total_steps,cats=None,project=None): super().__init__(); self.tiers=list(tiers); self.T=total_steps; self.cats=cats; self.project=project
     def forward(self,out,noise,step,hidden=None,heads=None,targets=None):
         total=F.mse_loss(out.float(),noise.float()); logs={'loss/diffusion':float(total.detach())}
         self.terms={'diffusion':total}   # weighted per-term tensors, read by the trainer's gradient diagnostics
@@ -57,7 +89,7 @@ class LossComputer(nn.Module):
                 w=0.0 if stopped else align_weight(tier.lambda_0,tier.gamma,step,self.T)*(self.cats.gate(tier.name) if self.cats else 1.0)
                 logs[f'weight/lambda_{tier.name}']=w
                 if stopped: continue   # permanently off: skip the head. A CATS gate of 0 still computes the loss so the conflict can recover.
-                hk=hidden[tier.terminal_block]; h=hk.float(); h=h if tier.patch else h.mean(1)   # patch: (B,64,768) per token; global: token mean
+                hk=hidden[tier.terminal_block]; h=(self.project.attach(tier.name,hk) if self.project else hk).float(); h=h if tier.patch else h.mean(1)   # patch: (B,64,768) per token; global: token mean
                 p=heads(tier.name,h); q=targets[tier.name].to(p.device)
                 if tier.target_gamma: q=spatial_norm(q.float(),tier.target_gamma)
                 if p.shape!=q.shape: raise RuntimeError(f'{tier.name}: {p.shape} vs {q.shape}')

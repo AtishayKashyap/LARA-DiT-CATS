@@ -35,10 +35,10 @@ def open_memmap_bank(npy,paths,seed,shape_tail):
 class ImageNet100Dataset(Dataset):
     """Returns (x, label, {tier: target}). x is the paired-augmented image, or -- with use_latents -- the cached
     VAE posterior parameters (8,32,32) of that same view, which the trainer samples from (no encoder, no JPEG decode)."""
-    def __init__(self,root,split='train',image_size=256,tiers=None,cache_dir=None,augmentation_seed=42,use_latents=False):
+    def __init__(self,root,split='train',image_size=256,tiers=None,cache_dir=None,augmentation_seed=42,use_latents=False,num_classes=100):
         self.root=Path(root); self.split=split; self.image_size=image_size; self.tiers=tiers or []; self.seed=augmentation_seed
         self.base=datasets.ImageFolder(self.root/split)
-        if len(self.base.classes)!=100: raise ValueError(f"Expected 100 classes, found {len(self.base.classes)}")
+        if len(self.base.classes)!=num_classes: raise ValueError(f"Expected {num_classes} classes, found {len(self.base.classes)}")
         self.paths=[str(Path(p).resolve()) for p,_ in self.base.samples]
         self.labels=[y for _,y in self.base.samples]
         self.banks={}; self.latents=None
@@ -69,7 +69,7 @@ def collate(batch):
     return x,y,f
 
 def build_dataloader(cfg,split='train'):
-    ds=ImageNet100Dataset(cfg.data.data_root,split,cfg.data.image_size,cfg.tiers if cfg.uses_alignment else [],cfg.data.cache_dir,cfg.data.augmentation_seed,cfg.data.use_latents)
+    ds=ImageNet100Dataset(cfg.data.data_root,split,cfg.data.image_size,cfg.tiers if cfg.uses_alignment else [],cfg.data.cache_dir,cfg.data.augmentation_seed,cfg.data.use_latents,cfg.model.num_classes)
     return DataLoader(ds,batch_size=cfg.train.batch_size,shuffle=(split=='train'),num_workers=cfg.data.num_workers,pin_memory=True,persistent_workers=cfg.data.persistent_workers,prefetch_factor=cfg.data.prefetch_factor,drop_last=(split=='train'),collate_fn=collate)
 
 def denorm(x):
