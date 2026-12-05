@@ -32,10 +32,35 @@ All ten configurations were trained in this code base with the same data, initia
 
 ![Final FID](results/final/r_fid_bar.png)
 
-- CATS-P has the lowest FID of all ten configurations. It is 3.3 points (11%) better than the strongest baseline, iREPA-style. That gap is about four times the change in iREPA-style's own FID between two training seeds (28.64 and 29.41).
+- CATS-P has the lowest FID of all ten configurations. It is 3.3 points (11%) better than the strongest baseline, iREPA-style.
 - It also has the highest precision and Inception Score. Its recall is within 0.014 of the best.
 - At 100K steps CATS-P already beats the vanilla DiT at 200K steps (FID 45.12 against 51.87 on 5,000 samples), so it gets there in about half the steps.
-- The baselines were trained with two seeds (42 and 43) to measure run-to-run variation.
+
+### Second training seed
+
+The baselines and CATS-P were also trained with seed 43 to measure run-to-run variation. CATS-P wins with both seeds:
+
+| Method | FID-train, seed 42 | FID-train, seed 43 | Mean |
+|---|---|---|---|
+| iREPA-style | 28.64 | 29.42 | 29.03 |
+| **CATS-P** | **25.38** | **26.71** | **26.05** |
+
+The gap is 3.3 and 2.7 FID for the two seeds (about 3.0 on average, roughly 10%). CATS-P keeps the highest precision (0.413) and Inception Score (41.5) on seed 43.
+
+### Second dataset: FFHQ
+
+To check that the method carries over, the main configurations were retrained on FFHQ faces at 256×256 (unconditional, no guidance, 100K steps, seed 42; HASTE-style stops at 10K). Same sampler and metrics, mean of two sampling seeds with 10,000 samples each.
+
+| Method | FID-train ↓ | FID-val ↓ | Precision ↑ | Recall ↑ |
+|---|---|---|---|---|
+| Vanilla DiT | 24.76 | 27.63 | 0.619 | 0.383 |
+| REPA | 21.88 | 24.83 | 0.623 | 0.399 |
+| iREPA-style + stop | 21.69 | 24.63 | 0.630 | 0.409 |
+| HASTE-style | 21.64 | 24.57 | 0.627 | 0.397 |
+| iREPA-style | 20.20 | 23.15 | 0.637 | 0.400 |
+| **CATS-P** | **20.01** | **22.94** | **0.644** | **0.410** |
+
+CATS-P again has the best FID, precision and recall. On FFHQ its lead over iREPA-style is small (0.19 FID, one training seed), so the two are close; both are well ahead of vanilla DiT and REPA.
 - Throughput on an H100 MIG 3g.40gb slice: vanilla 17.1 it/s, iREPA-style 15.5 it/s, CATS-P about 15.1 it/s.
 
 ![Convergence](results/final/r_convergence.png)
