@@ -1,116 +1,120 @@
-# LARA-DiT
+# Conflict-Aware Representation Alignment for Efficient Training of Diffusion Transformers
 
-**Layer-Adaptive Representation Alignment with Depth-Stratified Multi-Teacher Supervision for Diffusion Transformer Training**
+Capstone project (RCPG 2026-6), Department of Computer Science and Engineering, Thapar Institute of Engineering and Technology, Patiala.
+Atishay Kashyap, under the mentorship of Dr. Rahul Nijhawan.
 
-Undergraduate research project, Department of Computer Science and Engineering, Thapar Institute of Engineering and Technology. *Manuscript in preparation.*
+Representation alignment (REPA) speeds up diffusion transformer training by pulling one hidden layer towards a frozen DINOv2 encoder. Later in training this extra loss starts to work against the denoising loss. This repository measures that conflict where the alignment loss acts and removes only the conflicting part.
 
-LARA-DiT asks whether **different depths of a diffusion transformer should be supervised by different pretrained teachers**. A 12-block DiT-B/4 is split into three tiers. Each tier's last block is aligned to a different frozen encoder (DINOv2 → blocks 0–3, CLIP → blocks 4–7, MAE → blocks 8–11) through its own projection head, and each alignment weight decays independently: λₖ(s) = λ₀·exp(−γₖ s/S).
+**CATS-P**, the method developed here, has three parts:
 
-![Method overview](results/figures/fig_method.png)
+1. **Spatial alignment.** Block 3 of a DiT-B/4 is aligned to DINOv2 patch tokens through a 3×3 conv projector, with a decaying weight.
+2. **Conflict-aware gate (CATS).** Every 10 steps it measures the cosine between the denoising and alignment gradients at the aligned hidden state, smooths it, and gates the alignment weight.
+3. **Per-sample gradient projection.** In every backward pass, if a sample's alignment gradient points against its denoising gradient, only the opposing component is removed. There is no extra forward or backward pass: it is one custom autograd function and one tensor hook (`src/training/losses.py`).
 
-## Status — read this first
+![System architecture](results/final/d_architecture.png)
 
-The results below come from **one training run per configuration** on ImageNet-100. They were evaluated with a sampler whose random noise was not seeded or matched across models; that bug is now fixed (see [Reproducibility notes](#reproducibility-notes)). Treat them as **preliminary**. **LARA-DiT does not beat the baseline overall**: the baseline has the best FID, LARA-DiT the best Inception Score.
+## Results (ImageNet-100, DiT-B/4, 200K steps)
 
-| Configuration (200K steps) | FID ↓ | IS ↑ | Alignment |
-|---|---|---|---|
-| Baseline | **44.66** | 25.81 ± 0.71 | none |
-| REPA-style (global) | 48.86 | 25.87 ± 0.95 | DINOv2 on the early tier, constant λ = 0.5 |
-| LARA-DiT | 45.66 | **27.37 ± 0.89** | DINOv2 / CLIP / MAE, decaying λ |
-| All-DINOv2 ablation | 86.18 | 15.42 ± 0.37 | DINOv2 on all three tiers, decaying λ |
+All ten configurations were trained in this code base with the same data, initialisation seed, schedule and sampler. The numbers are the mean of two sampling seeds, 10,000 samples each, seed-42 models. FID-train is measured against 50,000 training images and FID-val against the 5,000 validation images.
 
-How these numbers were measured:
-- 10,000 class-balanced samples per model, 1,000-step DDPM sampling, guidance scale 1.5. These are the configured settings; they weren't recorded per run.
-- FID uses clean-fid against the 5,000 ImageNet-100 validation images, so it is **not comparable with published ImageNet-1K numbers**.
-- IS uses torchvision's Inception-v3 with 10 splits; the ± is the spread across splits.
+| Method | FID-train ↓ | FID-val ↓ | Precision ↑ | Recall ↑ | IS ↑ |
+|---|---|---|---|---|---|
+| Vanilla DiT | 49.99 | 47.25 | 0.337 | 0.646 | 25.7 |
+| REPA | 35.22 | 33.91 | 0.383 | 0.653 | 35.2 |
+| HASTE-style (stop at 20K) | 32.33 | 31.38 | 0.394 | 0.638 | 36.2 |
+| LARA-DiT (multi-teacher) | 32.48 | 31.52 | 0.387 | 0.653 | 37.1 |
+| LARA-DiT + CATS | 32.09 | 31.12 | 0.392 | 0.644 | 37.8 |
+| LARA-DiT + CATS + conv | 35.16 | 34.25 | 0.368 | 0.659 | 37.4 |
+| iREPA-style + stop | 29.54 | 28.93 | 0.404 | 0.646 | 38.5 |
+| iREPA-style | 28.64 | 28.13 | 0.394 | 0.664 | 39.9 |
+| CATS-S (CATS-P without projection) | 26.15 | 25.99 | 0.410 | 0.646 | 41.5 |
+| **CATS-P** | **25.38** | **25.27** | **0.414** | 0.650 | **42.1** |
 
-Raw outputs are in [`results/original_runs/`](results/original_runs) and training curves in [`results/figures/`](results/figures).
+![Final FID](results/final/r_fid_bar.png)
 
-Alignment added about **0.4% training time**: all four runs took 56.9–57.1 s per 100 steps, about 31.7 h each on an H100 MIG 3g.40gb slice.
+- CATS-P has the lowest FID of all ten configurations. It is 3.3 points (11%) better than the strongest baseline, iREPA-style. That gap is about four times the change in iREPA-style's own FID between two training seeds (28.64 and 29.41).
+- It also has the highest precision and Inception Score. Its recall is within 0.014 of the best.
+- At 100K steps CATS-P already beats the vanilla DiT at 200K steps (FID 45.12 against 51.87 on 5,000 samples), so it gets there in about half the steps.
+- The baselines were trained with two seeds (42 and 43) to measure run-to-run variation.
+- Throughput on an H100 MIG 3g.40gb slice: vanilla 17.1 it/s, iREPA-style 15.5 it/s, CATS-P about 15.1 it/s.
+
+![Convergence](results/final/r_convergence.png)
+
+Uncurated samples: every column uses the same noise, and CATS-P is the bottom row.
+
+![Samples](results/final/fig_samples.png)
+
+All metrics are in [`results/final/results_all.csv`](results/final/results_all.csv). Absolute FIDs are for a base-size model on a 100-class dataset and are not comparable with published ImageNet-1K numbers. Only the ranking under identical conditions is.
+
+### What the comparison showed
+
+- Conflict between the two losses is real but local. Over all network weights the two gradients look almost unrelated; at the aligned hidden state the conflict is clear. That is why CATS measures and projects there.
+- Removing only the conflicting component works better than switching alignment off (HASTE-style) or scaling the whole loss (CATS alone).
+- The earlier multi-teacher design (LARA-DiT: DINOv2, CLIP and MAE at three depths) did not beat a single DINOv2 teacher with a spatial projector. Pooled CLIP and MAE targets carry little class information, so the deeper tiers were pulled towards weak targets.
 
 ## Repository layout
 
 ```
-src/              model (DiT-B/4), teachers + projection heads, losses, diffusion, trainer, metrics
-scripts/          00–12: environment checks, data setup, feature/latent caching, training, evaluation, benchmarks
-tests/            CPU unit tests (pytest)
-configs/          experiment configuration
-analysis/         scripts that regenerate every figure/table in results/figures from results/original_runs
-results/          metrics, configs, TensorBoard logs and checkpoint SHA-256s of the original runs
-RUNBOOK.md        step-by-step plan for the follow-up GPU experiments
-run_revamp.sh     phase runner for that plan;   run_final_experiments.sh: the original four runs
+src/              DiT-B/4, teachers and projection heads, losses (CATS, conflict projection), diffusion, trainer
+scripts/          00-14: environment checks, data setup, latent/feature caching, training, evaluation, export
+tests/            CPU unit tests (pytest), including the conflict projection
+run_revamp.sh     launcher for every configuration and phase (see RUNBOOK.md)
+results/final/    final metrics and figures
+results/original_runs/   logs and metrics of the pilot study
+paper/            research paper sources
 ```
 
 ## Setup
 
-Python ≥ 3.10 with a CUDA build of PyTorch ≥ 2.4. Install PyTorch for your CUDA version first, then the rest:
+Python 3.10 or newer with a CUDA build of PyTorch 2.4 or newer. Install PyTorch for your CUDA version first, then:
 
 ```bash
 pip install -r requirements.txt
-python -m pytest tests -q          # CPU only; should report all tests passing
+python -m pytest tests -q          # CPU only, 28 tests
 ```
 
-ImageNet-100 goes in `<root>/{train,val}/<class>/*.JPEG`. [`scripts/01_setup_imagenet100.py`](scripts/01_setup_imagenet100.py) downloads it from Kaggle; you need your own credentials at `~/.kaggle/kaggle.json`.
+ImageNet-100 goes in `<root>/{train,val}/<class>/*.JPEG`. `scripts/01_setup_imagenet100.py` downloads it from Kaggle with your own `~/.kaggle/kaggle.json`.
 
-## Reproducing the original four runs
+## Running
 
 ```bash
-python scripts/03_precompute_features.py --teacher dinov2      # also: clip, mae  (pooled, L2-normalised targets)
-bash run_final_experiments.sh                                  # baseline, repa, lara_dit, ablation; 200K steps each
+bash run_revamp.sh setup                                         # data checks, VAE latents, DINOv2 tokens, FID references
+STEPS=200000 SEED=42 bash run_revamp.sh queue r14_spatial_cats_p  # train CATS-P, evaluate snapshots and final model
+bash run_revamp.sh collect                                       # all metrics -> evaluation/results_all.csv
 ```
 
-To regenerate the figures and the training summary from the included logs:
+`r14_spatial_cats_p` is CATS-P. The same command trains any other configuration in `run_revamp.sh` (`r1_baseline`, `r2_repa`, `r3_haste`, `r4_irepa`, ...). [RUNBOOK.md](RUNBOOK.md) covers inputs, stopping and resuming, and troubleshooting.
+
+The training flags behind CATS-P:
 
 ```bash
-python analysis/parse_events.py && python analysis/plot_training.py && python analysis/paper_figures.py
+python scripts/05_train.py --mode custom --align patch --teachers dinov2,-,- --gammas 2,0,0 \
+    --projector conv --target-gamma 0.7 --cats --conflict-project --use-latents ...
 ```
 
-## Follow-up experiments (prepared, not yet run)
+## Reproducibility
 
-The code also supports the experiments needed to turn these preliminary results into solid claims. Each is unit-tested on CPU but **has not been run on a GPU yet**:
-
-| Option | What it does |
-|---|---|
-| `--align patch` | REPA-faithful alignment: all 64 tokens vs. teacher patch tokens on an 8×8 grid, 3-layer MLP projector |
-| `--mode custom --teachers mae,clip,dinov2 --gammas 2,1.5,1` | any teacher at any depth (`-` leaves a tier unaligned) |
-| `--use-latents` | train from cached VAE posteriors instead of encoding images every step |
-| `--diag-every 1000` | per-tier gradient norm and cosine with the denoising gradient |
-| `scripts/07_evaluate.py` | seeded, matched sampling; 250 respaced steps; FID vs. a 50k train reference and val; precision/recall; full manifest |
-
-See [RUNBOOK.md](RUNBOOK.md) for the order, budget gates and what each outcome would mean.
-
-## Reproducibility notes
-
-- **Sampling RNG.** The original evaluation seeded a generator but never passed it to the sampler, so noise was neither controlled nor recorded. The sampler now takes the generator for every random draw; `tests/test_core.py::test_sampler_rng_controlled` covers this.
-- **Paired augmentation.** Teacher features are precomputed. Each image therefore always gets the same crop and flip (seed 42 + index), so student inputs match cached targets. Caches store their image order and seed, and loading fails if either doesn't match.
-- **Checkpoints** are not included (about 2 GB each); their SHA-256 hashes are in [`results/original_runs/checkpoint_sha256.txt`](results/original_runs/checkpoint_sha256.txt).
+- **Seeded sampling.** The sampler takes one seeded generator for every random draw, so every model is evaluated on identical noise. Each evaluation writes a manifest with the seed, checkpoint hash and sampler settings.
+- **Paired augmentation.** Each training image always gets the same crop and flip (seed 42 + index), so the cached VAE latents and teacher tokens match the student's input. Caches record their image order and seed, and loading fails if either doesn't match.
+- **Caching.** Latents and teacher tokens are computed once. This took training from 1.8 to 17.1 it/s.
+- Checkpoints are not included (about 2 GB each).
 
 ## Related work
 
-LARA-DiT builds on [REPA](https://arxiv.org/abs/2410.06940) (Yu et al., ICLR 2025) and is closely related to [HASTE](https://arxiv.org/abs/2505.16792), [iREPA](https://arxiv.org/abs/2512.10794) and multi-teacher distillation such as [AM-RADIO](https://arxiv.org/abs/2312.06709). The model follows [DiT](https://arxiv.org/abs/2212.09748) (Peebles & Xie, ICCV 2023).
+This work builds on [REPA](https://arxiv.org/abs/2410.06940) (Yu et al., ICLR 2025), [HASTE](https://arxiv.org/abs/2505.16792) and [iREPA](https://arxiv.org/abs/2512.10794). The conflict projection follows the idea of [PCGrad](https://arxiv.org/abs/2001.06782) (Yu et al., NeurIPS 2020), applied per sample to a hidden representation. The model follows [DiT](https://arxiv.org/abs/2212.09748) (Peebles and Xie, ICCV 2023), and the teacher is [DINOv2](https://arxiv.org/abs/2304.07193).
 
 ## Citation
 
 ```bibtex
-@misc{kashyap2026laradit,
-  title  = {LARA-DiT: Layer-Adaptive Representation Alignment with Depth-Stratified Multi-Teacher Supervision for Diffusion Transformer Training},
+@misc{kashyap2026cats,
+  title  = {Conflict-Aware Representation Alignment for Efficient Training of Diffusion Transformers},
   author = {Kashyap, Atishay},
   year   = {2026},
-  note   = {Manuscript in preparation. Code: https://github.com/AtishayKashyap/LARA-DiT}
+  note   = {Capstone project, Thapar Institute of Engineering and Technology},
+  url    = {https://github.com/AtishayKashyap/LARA-DiT-CATS}
 }
 ```
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Pretrained teachers (DINOv2, CLIP, MAE), the SD-VAE and ImageNet are under their own licences and terms.
-
-## Paper
-
-`paper/` holds the manuscript (`LARA_DiT_CATS_Final.pdf` / `.docx`) and everything needed to rebuild it.
-Every number in the text is computed from `paper/results/paper_bundle.json`, which `scripts/14_export_for_paper.py` exports from the training runs.
-
-```bash
-cd paper
-python figures.py           # redraws figs/ from the bundle
-npm install && node build.js LARA_DiT_CATS_Final.docx
-```
+MIT, see [LICENSE](LICENSE). DINOv2, CLIP, MAE, the SD-VAE and ImageNet are under their own licences and terms.
