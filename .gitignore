@@ -227,3 +227,6 @@ __marimo__/
 results/original_runs/scalars.csv
 
 node_modules/
+
+# Research paper sources (kept locally, not published)
+paper/

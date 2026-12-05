@@ -61,7 +61,6 @@ tests/            CPU unit tests (pytest), including the conflict projection
 run_revamp.sh     launcher for every configuration and phase (see RUNBOOK.md)
 results/final/    final metrics and figures
 results/original_runs/   logs and metrics of the pilot study
-paper/            research paper sources
 ```
 
 ## Setup
